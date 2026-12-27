@@ -2258,11 +2258,8 @@ function buildMaker(){
  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>照片背面</title><style id="lf-css">'+$('css').textContent+'</style></head><body><template id="lf-frame">'+$('frame').innerHTML+'</template><script type="application/json" id="lf-data">'+escapeData(data)+close+'<script id="lf-logic">'+$('logic').textContent+close+'</body></html>'
 }
 function download(html,name){
- let blob=new Blob([html],{type:'text/html;charset=utf-8'});
- let link=document.createElement('a'),url=URL.createObjectURL(blob);
- link.download=name.replace(/[\\/:*?"<>|\s]/g,'')+'.html';link.href=url;
- root.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
- notice('已请求下载，请在下载列表中查看',2500)
+ const blob=new Blob([html],{type:'text/html;charset=utf-8'});
+ return saveLocal(blob,name.replace(/[\\/:*?"<>|\s]/g,'')+'.html')
 }
 function exportGift(){
  try{download(buildGift(),'给'+gift.to+'的'+gift.title)}
@@ -2819,11 +2816,43 @@ function outputName(ext,i=0){
  const head=('给'+(gift.to||'你')+'的'+(gift.title||'贺卡')).replace(/[\\/:*?"<>|\s]/g,'');
  return head+(ext==='jpg'?'·第'+(i+1)+'页':'')+'.'+ext
 }
-function saveLocal(blob,name){
+let savingFile=false;
+const plainDownload=new Set();
+function desktopSave(name){
+ const n=window.navigator||{};
+ return typeof window.showSaveFilePicker==='function'&&window.isSecureContext===true&&
+   window.top===window.self&&!insideWechat()&&!inAppleMobile()&&
+   !n.maxTouchPoints&&!/Android|Mobile/i.test(n.userAgent||'')&&!plainDownload.has(name.split('.').pop())
+}
+function saveLocal(blob,name,after,onError){
+ if(savingFile)return;
+ if(desktopSave(name))return saveAsFile(blob,name,after,onError);
  const url=URL.createObjectURL(blob),a=document.createElement('a');
- a.download=name;a.href=url;root.append(a);a.click();a.remove();
- setTimeout(()=>URL.revokeObjectURL(url),60000);
- notice(inAppleMobile()?'请在「文件」中查看下载项目':'请在浏览器下载列表中查看',2500)
+ a.download=name;a.href=url;root.append(a);
+ try{a.click()}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
+ const html=name.endsWith('.html');
+ notice(inAppleMobile()?'请在「文件」中查看下载项目':html?'已请求下载，请在下载列表中查看':'请在浏览器下载列表中查看',2500);
+ after?.()
+}
+async function saveAsFile(blob,name,after,onError){
+ const ext=name.split('.').pop(),mime=blob.type.split(';')[0];
+ let target,sink;
+ savingFile=true;
+ try{
+  // Open the picker in this user gesture. Never guess a saved path or silently retry a cancellation.
+  target=await window.showSaveFilePicker({suggestedName:name,types:[{description:ext.toUpperCase(),accept:{[mime]:['.'+ext]}}]});
+  sink=await target.createWritable();
+  await sink.write(blob);
+  await sink.close()
+ }catch(e){
+  try{await sink?.abort?.()}catch{}
+  if(!target&&e?.name==='AbortError')return;
+  plainDownload.add(ext);
+  onError?.();
+  notice('未能保存，请再点一次下载。',4400);
+  return
+ }finally{savingFile=false}
+ after?.();notice('已保存',2100)
 }
 function inAppleMobile(){
  const n=window.navigator||{};
@@ -2833,10 +2862,15 @@ function insideWechat(){return /MicroMessenger/i.test(window.navigator?.userAgen
 function enableSharing(button,blob,name,status,preview){
  const ok=$('ok'),video=blob.type==='video/mp4',apple=inAppleMobile(),n=window.navigator;
  const dims=status.textContent,saveWord=video?'存储视频':'存储图像',ext=video?'MP4':'JPG';
- const direct=()=>saveLocal(blob,name);
+ const label=()=>(desktopSave(name)?'另存为 ':'下载 ')+ext;
+ const direct=()=>{
+  if(!overlay||ok.disabled||ok.onclick!==direct&&button.onclick!==direct)return;
+  const current=()=>overlay&&ok.onclick===direct;
+  return saveLocal(blob,name,()=>{if(current()&&!apple&&!insideWechat())dismiss()},()=>{if(current())ok.textContent=label()})
+ };
  button.hidden=true;button.onclick=null;
- ok.textContent='下载 '+ext;
- ok.onclick=()=>{if(ok.disabled)return;direct();if(!apple&&!insideWechat())dismiss()};
+ ok.textContent=label();
+ ok.onclick=direct;
  const note=t=>{status.textContent=t};
  if(apple)note(insideWechat()?'若无法保存，请用 Safari 打开制作页。':video?'下载到「文件」后打开，点分享，选「存储视频」。':'长按上图可查看存储选项，也可下载后在「文件」中分享。');
  else if(insideWechat())note('若无法下载，请用系统浏览器打开制作页。');
@@ -2853,8 +2887,8 @@ function enableSharing(button,blob,name,status,preview){
  const help=apple?'在系统菜单选「'+saveWord+'」或微信。':mobile?'在系统菜单里选保存位置或微信。':dims;
  button.hidden=false;
  main.textContent=mobile?'保存或分享':'分享'+(video?'视频':'这一页');
- fallback.textContent=mobile?'下载到文件':'下载 '+ext;
- fallback.onclick=()=>{direct();if(!mobile)dismiss()};
+ fallback.textContent=mobile?'下载到文件':label();
+ fallback.onclick=direct;
  if(mobile)note(help);
  let pending=false;
  const shareNow=async()=>{
